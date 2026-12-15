@@ -54,7 +54,7 @@ const SEARCH_CONFIG = {
   pagesPerTerm: 2,         // 2 pages = up to 20 results per search term
 };
 
-const DELAY_BETWEEN_TERMS_MS = 6000;
+const DELAY_BETWEEN_TERMS_MS = 3000;
 
 // ── Clients ───────────────────────────────────────────────────────────────────
 
