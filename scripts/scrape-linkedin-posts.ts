@@ -98,13 +98,21 @@ async function serpSearchRaw(q: string): Promise<SerpResult[]> {
 // Free Serper accounts reject some operator patterns (e.g. site:). Fall back to
 // a plain keyword query; non-post results are discarded by normalisePostUrl.
 async function serpSearch(q: string): Promise<SerpResult[]> {
+  const blocked = (e: unknown) => /Query pattern not allowed/.test((e as Error).message);
   try {
     return await serpSearchRaw(q);
   } catch (e) {
-    if (!/Query pattern not allowed/.test((e as Error).message) || !q.includes("site:")) throw e;
-    const plain = q.replace(/site:\S+\s*/, "").replace(/\bOR\b/g, " ");
-    return serpSearchRaw(`linkedin posts ${plain}`);
+    if (!blocked(e)) throw e;
   }
+  // Retry 1: drop site: and OR, keep quoted phrases
+  const noOps = q.replace(/site:\S+\s*/, "").replace(/\bOR\b/g, " ");
+  try {
+    return await serpSearchRaw(`linkedin posts ${noOps}`);
+  } catch (e) {
+    if (!blocked(e)) throw e;
+  }
+  // Retry 2: plain keywords only
+  return serpSearchRaw(`linkedin posts ${noOps.replace(/"/g, "")}`);
 }
 
 async function extract(r: SerpResult): Promise<Extraction | null> {
