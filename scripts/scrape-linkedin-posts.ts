@@ -35,6 +35,11 @@ if (!SUPABASE_URL || !SUPABASE_KEY || !OPENAI_API_KEY || (!SERPER_API_KEY && !TE
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
 
+// Scheduled runs after the first of the day only need the last hour; manual runs and the
+// 08:00 UTC runs look back a full day to catch overnight posts.
+const SEARCH_WINDOW =
+  process.env.GITHUB_EVENT_NAME === "schedule" && new Date().getUTCHours() !== 8 ? "qdr:h" : "qdr:d";
+
 const QUERIES = [
   'site:linkedin.com/posts "outside IR35" contract',
   'site:linkedin.com/posts "inside IR35" contract',
@@ -145,7 +150,7 @@ async function serpSearchRaw(q: string): Promise<SerpResult[]> {
   const res = await fetch("https://google.serper.dev/search", {
     method: "POST",
     headers: { "X-API-KEY": SERPER_API_KEY!, "Content-Type": "application/json" },
-    body: JSON.stringify({ q, gl: "gb", hl: "en", num: 20, tbs: "qdr:d" }),
+    body: JSON.stringify({ q, gl: "gb", hl: "en", num: 20, tbs: SEARCH_WINDOW }),
   });
   if (!res.ok) throw new Error(`Serper ${res.status}: ${await res.text()}`);
   const json = (await res.json()) as { organic?: SerpResult[] };
@@ -248,6 +253,21 @@ async function main() {
     (existing ?? []).map((r: { LinkedInJobID: string }) => String(r.LinkedInJobID ?? ""))
   );
 
+  // URLs already screened (saved OR rejected) — table may not exist yet, so fail soft
+  let seenTableOk = true;
+  const { data: seenRows, error: seenErr } = await supabase
+    .from("LinkedinPostSeen")
+    .select("url")
+    .gte("created_at", sevenDaysAgo)
+    .limit(50000);
+  if (seenErr) {
+    seenTableOk = false;
+    console.warn(`LinkedinPostSeen unavailable (${seenErr.message}) — rejected posts will be re-screened`);
+  } else {
+    for (const r of seenRows ?? []) seen.add((r as { url: string }).url);
+  }
+  console.log(`Search window: ${SEARCH_WINDOW}; ${seen.size} known URLs`);
+
   const candidates = new Map<string, SerpResult>();
   let failedQueries = 0;
   if (TEST_POST_URL) {
@@ -281,6 +301,11 @@ async function main() {
   let saved = 0;
   let rejected = 0;
   for (const [url, r] of candidates) {
+    if (seenTableOk && !DRY_RUN && !TEST_POST_URL) {
+      await supabase
+        .from("LinkedinPostSeen")
+        .upsert({ url }, { onConflict: "url", ignoreDuplicates: true });
+    }
     const titleAndUrl = `${r.title}\n${r.link}`;
     const hit = AGGREGATOR_PATTERNS.find((p) => p.test(titleAndUrl));
     if (hit) {
