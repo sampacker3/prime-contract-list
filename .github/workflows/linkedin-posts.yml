@@ -1,10 +1,12 @@
 name: LinkedIn Posts Scraper (SERP)
 
-# Runs every 30 minutes (scheduled runs are real, not dry). Manual runs default to dry run.
+# Runs every 30 minutes, 08:00-18:00 GMT (scheduled runs are real, not dry). Manual runs default to dry run.
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Every 30 min from 08:00 to 18:00 GMT (UTC)
+    - cron: "*/30 8-17 * * *"
+    - cron: "0 18 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
