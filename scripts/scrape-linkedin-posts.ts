@@ -1,0 +1,228 @@
+#!/usr/bin/env npx tsx
+/**
+ * LinkedIn POST scraper (via Google SERP API — no LinkedIn login/scraping)
+ *
+ * Searches Google (through serper.dev) for public LinkedIn posts that advertise
+ * UK IT contract roles / mention IR35 status, uses GPT to extract the role,
+ * and saves genuine vacancies to LinkedinScrapeResults.
+ *
+ * Required env vars:
+ *   SERPER_API_KEY
+ *   SUPABASE_URL (or VITE_SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY
+ *   OPENAI_API_KEY
+ *
+ * Optional:
+ *   DRY_RUN=true   — extract and print, skip Supabase writes
+ */
+
+import { createClient } from "@supabase/supabase-js";
+import OpenAI from "openai";
+
+const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const SERPER_API_KEY = process.env.SERPER_API_KEY;
+const DRY_RUN = process.env.DRY_RUN === "true";
+
+if (!SUPABASE_URL || !SUPABASE_KEY || !OPENAI_API_KEY || !SERPER_API_KEY) {
+  console.error(
+    "Missing one of SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, OPENAI_API_KEY, SERPER_API_KEY"
+  );
+  process.exit(1);
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
+
+const QUERIES = [
+  'site:linkedin.com/posts "outside IR35" contract',
+  'site:linkedin.com/posts "inside IR35" contract',
+  'site:linkedin.com/posts "IR35" "day rate" hiring',
+  'site:linkedin.com/posts "contract" "outside IR35" developer',
+  'site:linkedin.com/posts "contract" "outside IR35" data',
+  'site:linkedin.com/posts "contract" "outside IR35" cloud OR devops OR security',
+  'site:linkedin.com/posts "6 month contract" UK "per day" hiring',
+  'site:linkedin.com/posts "contractor" "required" "outside IR35" remote',
+  'site:linkedin.com/posts "urgent" "contract" "IR35" engineer',
+  'site:linkedin.com/posts "contract role" "£" "per day" UK tech',
+];
+
+interface SerpResult {
+  title: string;
+  link: string;
+  snippet: string;
+  date?: string;
+}
+
+interface Extraction {
+  isVacancy: boolean;
+  isITTech: boolean;
+  isContract: boolean;
+  jobTitle: string;
+  company: string | null;
+  location: string | null;
+  payRate: string | null;
+  ir35Status: "Inside IR35" | "Outside IR35" | "Unknown";
+  workingType: "Remote" | "Hybrid" | "Onsite" | "Unknown";
+  contractDuration: string | null;
+  summary: string;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const ukDateToday = () =>
+  new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+
+// Strip tracking params so the same post dedupes across queries/runs
+function normalisePostUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    if (!u.hostname.endsWith("linkedin.com")) return null;
+    if (!/^\/(posts|feed\/update|pulse)\//.test(u.pathname)) return null;
+    return `https://www.linkedin.com${u.pathname.replace(/\/$/, "")}`;
+  } catch {
+    return null;
+  }
+}
+
+async function serpSearch(q: string): Promise<SerpResult[]> {
+  const res = await fetch("https://google.serper.dev/search", {
+    method: "POST",
+    headers: { "X-API-KEY": SERPER_API_KEY!, "Content-Type": "application/json" },
+    body: JSON.stringify({ q, gl: "gb", hl: "en", num: 20, tbs: "qdr:w" }),
+  });
+  if (!res.ok) throw new Error(`Serper ${res.status}: ${await res.text()}`);
+  const json = (await res.json()) as { organic?: SerpResult[] };
+  return json.organic ?? [];
+}
+
+async function extract(r: SerpResult): Promise<Extraction | null> {
+  const response = await openai.chat.completions.create({
+    model: "gpt-4o-mini",
+    response_format: { type: "json_object" },
+    temperature: 0,
+    messages: [
+      {
+        role: "user",
+        content: `You are screening LinkedIn POSTS (found via Google) for a UK IT contracting job board.
+Decide whether the post is a recruiter/hiring manager ADVERTISING A SPECIFIC, CURRENTLY OPEN UK IT CONTRACT ROLE.
+
+isVacancy=false for:
+- candidates posting "open to work" / looking for a contract
+- commentary, opinion, news or advice about IR35 or contracting
+- agency marketing, event promos, generic "we're always hiring"
+- permanent / salaried / fixed-term-employee roles
+- roles clearly outside the UK
+- posts too vague to identify a role (no job title or skills)
+
+isITTech=false for non-IT roles (finance, legal, HR, sales, marketing, construction, clinical).
+isContract=true only for day-rate / contractor / interim roles.
+
+Post title: ${r.title}
+Snippet: ${r.snippet}
+
+Return ONLY JSON:
+{
+  "isVacancy": boolean,
+  "isITTech": boolean,
+  "isContract": boolean,
+  "jobTitle": "concise role title e.g. 'Senior Azure DevOps Engineer'",
+  "company": "hiring company or agency name if stated, else null",
+  "location": "UK location or 'United Kingdom'/'Remote (UK)' else null",
+  "payRate": "concrete numeric rate only (e.g. '£500/day'), else null",
+  "ir35Status": "Inside IR35" | "Outside IR35" | "Unknown",
+  "workingType": "Remote" | "Hybrid" | "Onsite" | "Unknown",
+  "contractDuration": "e.g. '6 months' or null",
+  "summary": "2 sentence summary of the role and key skills. No company name."
+}`,
+      },
+    ],
+  });
+  try {
+    return JSON.parse(response.choices[0]?.message?.content ?? "{}") as Extraction;
+  } catch {
+    return null;
+  }
+}
+
+async function main() {
+  console.log(`LinkedIn post scraper (SERP)${DRY_RUN ? " [DRY RUN]" : ""}\n`);
+
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+  const { data: existing, error } = await supabase
+    .from("LinkedinScrapeResults")
+    .select("LinkedInJobID")
+    .gte("created_at", sevenDaysAgo)
+    .limit(10000);
+  if (error) {
+    console.error("Failed to load existing IDs:", error.message);
+    process.exit(1);
+  }
+  const seen = new Set(
+    (existing ?? []).map((r: { LinkedInJobID: string }) => String(r.LinkedInJobID ?? ""))
+  );
+
+  const candidates = new Map<string, SerpResult>();
+  for (const q of QUERIES) {
+    try {
+      const results = await serpSearch(q);
+      let kept = 0;
+      for (const r of results) {
+        const url = normalisePostUrl(r.link);
+        if (!url || candidates.has(url) || seen.has(url)) continue;
+        candidates.set(url, r);
+        kept++;
+      }
+      console.log(`"${q}" → ${results.length} results, ${kept} new`);
+    } catch (e) {
+      console.error(`Query failed: ${q}`, (e as Error).message);
+    }
+    await sleep(500);
+  }
+
+  console.log(`\n${candidates.size} new candidate posts. Screening…\n`);
+
+  let saved = 0;
+  let rejected = 0;
+  for (const [url, r] of candidates) {
+    const ex = await extract(r);
+    if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
+      rejected++;
+      console.log(`  ✗ ${r.title.slice(0, 70)}`);
+      continue;
+    }
+    console.log(
+      `  ✓ ${ex.jobTitle} | ${ex.company ?? "?"} | ${ex.payRate ?? "no rate"} | ${ex.ir35Status}`
+    );
+    if (DRY_RUN) continue;
+
+    const { error: insertErr } = await supabase.from("LinkedinScrapeResults").insert({
+      PostedDate: ukDateToday(),
+      JobTitle: ex.jobTitle,
+      URL: url,
+      Company: ex.company ?? "Via LinkedIn post",
+      Location: ex.location ?? "United Kingdom",
+      EmploymentType: "Contract (LinkedIn post)",
+      PostedText: r.date ?? "",
+      LinkedInJobID: url,
+      Description: ex.summary,
+      RawDescription: `${r.title}\n\n${r.snippet}`,
+      PayRate: ex.payRate,
+      IR35Status: ex.ir35Status,
+      WorkType: ex.workingType,
+      ContractDuration: ex.contractDuration,
+      PosterName: "",
+      PosterEmail: null,
+      CompanyLinkedInURL: "",
+    });
+    if (insertErr) console.error(`    save failed: ${insertErr.message}`);
+    else saved++;
+    await sleep(300);
+  }
+
+  console.log(`\nDone. Saved ${saved}, rejected ${rejected}, candidates ${candidates.size}.`);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
