@@ -83,6 +83,16 @@ const AGGREGATOR_PATTERNS: RegExp[] = [
   /\bjob alerts?\b/i,
 ];
 
+// Posts that send people elsewhere to apply (link/QR/"apply here") are never wanted
+const REDIRECT_PATTERNS: RegExp[] = [
+  /lnkd\.in/i,
+  /apply here/i,
+  /apply (through|via|using) (the|this) link/i,
+  /scan for the (job|qr)/i,
+  /link in (the )?comments/i,
+  /jobsrmine/i,
+];
+
 // Best-effort: public LinkedIn post pages usually expose the full text in og:description.
 async function fetchPostText(url: string): Promise<string | null> {
   try {
@@ -276,6 +286,12 @@ async function main() {
     const full = await fetchPostText(url);
     const text = full ?? r.snippet;
     const src = full ? "full text" : "snippet only";
+    const redirect = REDIRECT_PATTERNS.find((p) => p.test(`${r.title}\n${text}`));
+    if (redirect) {
+      rejected++;
+      console.log(`  ✗ [redirects to site: ${redirect}] (${src}) ${r.title.slice(0, 70)}`);
+      continue;
+    }
     const ex = await extract(r, text);
     if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
       rejected++;
