@@ -84,7 +84,7 @@ function normalisePostUrl(raw: string): string | null {
   }
 }
 
-async function serpSearch(q: string): Promise<SerpResult[]> {
+async function serpSearchRaw(q: string): Promise<SerpResult[]> {
   const res = await fetch("https://google.serper.dev/search", {
     method: "POST",
     headers: { "X-API-KEY": SERPER_API_KEY!, "Content-Type": "application/json" },
@@ -93,6 +93,18 @@ async function serpSearch(q: string): Promise<SerpResult[]> {
   if (!res.ok) throw new Error(`Serper ${res.status}: ${await res.text()}`);
   const json = (await res.json()) as { organic?: SerpResult[] };
   return json.organic ?? [];
+}
+
+// Free Serper accounts reject some operator patterns (e.g. site:). Fall back to
+// a plain keyword query; non-post results are discarded by normalisePostUrl.
+async function serpSearch(q: string): Promise<SerpResult[]> {
+  try {
+    return await serpSearchRaw(q);
+  } catch (e) {
+    if (!/Query pattern not allowed/.test((e as Error).message) || !q.includes("site:")) throw e;
+    const plain = q.replace(/site:\S+\s*/, "").replace(/\bOR\b/g, " ");
+    return serpSearchRaw(`linkedin posts ${plain}`);
+  }
 }
 
 async function extract(r: SerpResult): Promise<Extraction | null> {
@@ -162,6 +174,7 @@ async function main() {
   );
 
   const candidates = new Map<string, SerpResult>();
+  let failedQueries = 0;
   for (const q of QUERIES) {
     try {
       const results = await serpSearch(q);
@@ -174,9 +187,14 @@ async function main() {
       }
       console.log(`"${q}" → ${results.length} results, ${kept} new`);
     } catch (e) {
+      failedQueries++;
       console.error(`Query failed: ${q}`, (e as Error).message);
     }
     await sleep(500);
+  }
+  if (failedQueries === QUERIES.length) {
+    console.error("All search queries failed — aborting.");
+    process.exit(1);
   }
 
   console.log(`\n${candidates.size} new candidate posts. Screening…\n`);
