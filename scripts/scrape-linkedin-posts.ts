@@ -145,7 +145,7 @@ async function serpSearchRaw(q: string): Promise<SerpResult[]> {
   const res = await fetch("https://google.serper.dev/search", {
     method: "POST",
     headers: { "X-API-KEY": SERPER_API_KEY!, "Content-Type": "application/json" },
-    body: JSON.stringify({ q, gl: "gb", hl: "en", num: 20, tbs: "qdr:w" }),
+    body: JSON.stringify({ q, gl: "gb", hl: "en", num: 20, tbs: "qdr:d" }),
   });
   if (!res.ok) throw new Error(`Serper ${res.status}: ${await res.text()}`);
   const json = (await res.json()) as { organic?: SerpResult[] };
@@ -234,7 +234,7 @@ Return ONLY JSON:
 async function main() {
   console.log(`LinkedIn post scraper (SERP)${DRY_RUN ? " [DRY RUN]" : ""}\n`);
 
-  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+  const sevenDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString();
   const { data: existing, error } = await supabase
     .from("LinkedinScrapeResults")
     .select("LinkedInJobID")

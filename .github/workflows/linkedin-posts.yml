@@ -1,8 +1,10 @@
 name: LinkedIn Posts Scraper (SERP)
 
-# Trial: manual trigger only. Switch to a cron schedule once results look good.
+# Runs every 30 minutes (scheduled runs are real, not dry). Manual runs default to dry run.
 
 on:
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
