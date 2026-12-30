@@ -23,8 +23,9 @@ const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const SERPER_API_KEY = process.env.SERPER_API_KEY;
 const DRY_RUN = process.env.DRY_RUN === "true";
+const TEST_POST_URL = process.env.TEST_POST_URL; // screen one post only (no Serper)
 
-if (!SUPABASE_URL || !SUPABASE_KEY || !OPENAI_API_KEY || !SERPER_API_KEY) {
+if (!SUPABASE_URL || !SUPABASE_KEY || !OPENAI_API_KEY || (!SERPER_API_KEY && !TEST_POST_URL)) {
   console.error(
     "Missing one of SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, OPENAI_API_KEY, SERPER_API_KEY"
   );
@@ -249,7 +250,11 @@ async function main() {
 
   const candidates = new Map<string, SerpResult>();
   let failedQueries = 0;
-  for (const q of QUERIES) {
+  if (TEST_POST_URL) {
+    const u = normalisePostUrl(TEST_POST_URL) ?? TEST_POST_URL;
+    candidates.set(u, { title: "(test post)", link: TEST_POST_URL, snippet: "" });
+  }
+  for (const q of TEST_POST_URL ? [] : QUERIES) {
     try {
       const results = await serpSearch(q);
       let kept = 0;
@@ -266,7 +271,7 @@ async function main() {
     }
     await sleep(500);
   }
-  if (failedQueries === QUERIES.length) {
+  if (!TEST_POST_URL && failedQueries === QUERIES.length) {
     console.error("All search queries failed — aborting.");
     process.exit(1);
   }
@@ -293,6 +298,7 @@ async function main() {
       continue;
     }
     const ex = await extract(r, text);
+    if (TEST_POST_URL) console.log(`\nGPT verdict:\n${JSON.stringify(ex, null, 2)}\n`);
     if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
       rejected++;
       console.log(`  ✗ [not a vacancy] (${src}) ${r.title.slice(0, 70)}`);

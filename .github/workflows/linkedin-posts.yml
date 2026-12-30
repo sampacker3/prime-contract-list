@@ -9,6 +9,10 @@ on:
         description: "Dry run (print only, no DB writes)"
         type: boolean
         default: true
+      test_url:
+        description: "Optional: screen just this one LinkedIn post URL (skips search)"
+        type: string
+        default: ""
 
 jobs:
   scrape-posts:
@@ -34,4 +38,5 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           DRY_RUN: ${{ inputs.dry_run }}
+          TEST_POST_URL: ${{ inputs.test_url }}
         run: npx tsx scripts/scrape-linkedin-posts.ts
