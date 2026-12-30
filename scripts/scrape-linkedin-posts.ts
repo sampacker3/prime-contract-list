@@ -66,7 +66,30 @@ interface Extraction {
   workingType: "Remote" | "Hybrid" | "Onsite" | "Unknown";
   contractDuration: string | null;
   summary: string;
+  posterName: string | null;
+  isAggregatorOrJobBoard: boolean;
+  redirectsToExternalSite: boolean;
+  hasDirectPersonContact: boolean;
 }
+
+// Cheap pre-filter: known job boards / aggregators / directories (checked on title, snippet, URL)
+const AGGREGATOR_PATTERNS: RegExp[] = [
+  /it contractors uk/i,
+  /outside ir35 jobs/i,
+  /in-demand/i,
+  /contractor ?uk/i,
+  /contractor ?calculator/i,
+  /\bjobs? ?board\b/i,
+  /\bjob ?alerts?\b/i,
+  /\bjobserve\b/i,
+  /\bcontractsgo\b/i,
+  /\bfreelance ?(uk|jobs)\b/i,
+  /\bir35 ?jobs\b/i,
+  /\bcontract ?(jobs|roles) ?(uk|daily|hub|list)\b/i,
+  /\bview (all )?(jobs|roles)\b/i,
+  /\bbrowse (all )?(jobs|roles|contracts)\b/i,
+  /\bnew jobs? (posted|added)\b/i,
+];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ukDateToday = () =>
@@ -134,9 +157,15 @@ isVacancy=false for:
 - roles clearly outside the UK
 - posts too vague to identify a role (no job title or skills)
 
+STRICT RULES (all must hold for a valid post):
+- The post must be written by an individual person (recruiter / hiring manager / resourcer), NOT a job board, aggregator, directory, newsletter, "jobs" page or automated feed. Set isAggregatorOrJobBoard=true for those (e.g. "IT Contractors UK", "Outside IR35 Jobs", "In-Demand", daily job round-ups, lists of many roles pointing to a website).
+- The post must contain a clear call to action to contact THE PERSON directly: e.g. "message me", "DM me", "drop me a message", "email me at ...", "call me on ...", "get in touch with me", "send your CV to <email>", "comment below / interested? message me". Set hasDirectPersonContact=true only if this is clearly present in the text shown.
+- If applying requires clicking through to a website, job board, application form, "link in comments", "apply here: <url>" or similar, set redirectsToExternalSite=true.
+
 isITTech=false for non-IT roles (finance, legal, HR, sales, marketing, construction, clinical).
 isContract=true only for day-rate / contractor / interim roles.
 
+Post URL: ${r.link}
 Post title: ${r.title}
 Snippet: ${r.snippet}
 
@@ -152,7 +181,11 @@ Return ONLY JSON:
   "ir35Status": "Inside IR35" | "Outside IR35" | "Unknown",
   "workingType": "Remote" | "Hybrid" | "Onsite" | "Unknown",
   "contractDuration": "e.g. '6 months' or null",
-  "summary": "2 sentence summary of the role and key skills. No company name."
+  "summary": "2 sentence summary of the role and key skills. No company name.",
+  "posterName": "name of the person posting if clear from the title/snippet, else null",
+  "isAggregatorOrJobBoard": boolean,
+  "redirectsToExternalSite": boolean,
+  "hasDirectPersonContact": boolean
 }`,
       },
     ],
@@ -210,10 +243,26 @@ async function main() {
   let saved = 0;
   let rejected = 0;
   for (const [url, r] of candidates) {
+    const haystack = `${r.title}\n${r.snippet}\n${r.link}`;
+    if (AGGREGATOR_PATTERNS.some((p) => p.test(haystack))) {
+      rejected++;
+      console.log(`  ✗ [aggregator] ${r.title.slice(0, 70)}`);
+      continue;
+    }
     const ex = await extract(r);
     if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
       rejected++;
       console.log(`  ✗ ${r.title.slice(0, 70)}`);
+      continue;
+    }
+    if (ex.isAggregatorOrJobBoard || ex.redirectsToExternalSite || !ex.hasDirectPersonContact) {
+      rejected++;
+      const why = ex.isAggregatorOrJobBoard
+        ? "aggregator"
+        : ex.redirectsToExternalSite
+          ? "redirects to site"
+          : "no direct contact CTA";
+      console.log(`  ✗ [${why}] ${ex.jobTitle}`);
       continue;
     }
     console.log(
@@ -236,7 +285,7 @@ async function main() {
       IR35Status: ex.ir35Status,
       WorkType: ex.workingType,
       ContractDuration: ex.contractDuration,
-      PosterName: "",
+      PosterName: ex.posterName ?? "",
       PosterEmail: null,
       CompanyLinkedInURL: "",
     });
