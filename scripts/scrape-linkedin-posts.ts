@@ -72,24 +72,47 @@ interface Extraction {
   hasDirectPersonContact: boolean;
 }
 
-// Cheap pre-filter: known job boards / aggregators / directories (checked on title, snippet, URL)
+// Cheap pre-filter: specific known job boards / aggregators, matched on title + URL only
 const AGGREGATOR_PATTERNS: RegExp[] = [
   /it contractors uk/i,
   /outside ir35 jobs/i,
-  /in-demand/i,
-  /contractor ?uk/i,
+  /\|\s*in-demand/i,
   /contractor ?calculator/i,
-  /\bjobs? ?board\b/i,
-  /\bjob ?alerts?\b/i,
   /\bjobserve\b/i,
   /\bcontractsgo\b/i,
-  /\bfreelance ?(uk|jobs)\b/i,
-  /\bir35 ?jobs\b/i,
-  /\bcontract ?(jobs|roles) ?(uk|daily|hub|list)\b/i,
-  /\bview (all )?(jobs|roles)\b/i,
-  /\bbrowse (all )?(jobs|roles|contracts)\b/i,
-  /\bnew jobs? (posted|added)\b/i,
+  /\bjob alerts?\b/i,
 ];
+
+// Best-effort: public LinkedIn post pages usually expose the full text in og:description.
+async function fetchPostText(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept-Language": "en-GB,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const m =
+      html.match(/<meta[^>]+property="og:description"[^>]+content="([^"]*)"/i) ??
+      html.match(/<meta[^>]+name="description"[^>]+content="([^"]*)"/i);
+    if (!m) return null;
+    const text = m[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .trim();
+    return text.length > 40 ? text : null;
+  } catch {
+    return null;
+  }
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ukDateToday = () =>
@@ -138,7 +161,7 @@ async function serpSearch(q: string): Promise<SerpResult[]> {
   return serpSearchRaw(`linkedin posts ${noOps.replace(/"/g, "")}`);
 }
 
-async function extract(r: SerpResult): Promise<Extraction | null> {
+async function extract(r: SerpResult, text: string): Promise<Extraction | null> {
   const response = await openai.chat.completions.create({
     model: "gpt-4o-mini",
     response_format: { type: "json_object" },
@@ -167,7 +190,7 @@ isContract=true only for day-rate / contractor / interim roles.
 
 Post URL: ${r.link}
 Post title: ${r.title}
-Snippet: ${r.snippet}
+Post text: ${text}
 
 Return ONLY JSON:
 {
@@ -243,30 +266,35 @@ async function main() {
   let saved = 0;
   let rejected = 0;
   for (const [url, r] of candidates) {
-    const haystack = `${r.title}\n${r.snippet}\n${r.link}`;
-    if (AGGREGATOR_PATTERNS.some((p) => p.test(haystack))) {
+    const titleAndUrl = `${r.title}\n${r.link}`;
+    const hit = AGGREGATOR_PATTERNS.find((p) => p.test(titleAndUrl));
+    if (hit) {
       rejected++;
-      console.log(`  ✗ [aggregator] ${r.title.slice(0, 70)}`);
+      console.log(`  ✗ [aggregator:name ${hit}] ${r.title.slice(0, 70)}`);
       continue;
     }
-    const ex = await extract(r);
+    const full = await fetchPostText(url);
+    const text = full ?? r.snippet;
+    const src = full ? "full text" : "snippet only";
+    const ex = await extract(r, text);
     if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
       rejected++;
-      console.log(`  ✗ ${r.title.slice(0, 70)}`);
+      console.log(`  ✗ [not a vacancy] (${src}) ${r.title.slice(0, 70)}`);
       continue;
     }
     if (ex.isAggregatorOrJobBoard || ex.redirectsToExternalSite || !ex.hasDirectPersonContact) {
       rejected++;
       const why = ex.isAggregatorOrJobBoard
-        ? "aggregator"
+        ? "aggregator:gpt"
         : ex.redirectsToExternalSite
           ? "redirects to site"
           : "no direct contact CTA";
-      console.log(`  ✗ [${why}] ${ex.jobTitle}`);
+      console.log(`  ✗ [${why}] (${src}) ${ex.jobTitle}`);
+      if (DRY_RUN) console.log(`      "${text.replace(/\s+/g, " ").slice(0, 220)}"`);
       continue;
     }
     console.log(
-      `  ✓ ${ex.jobTitle} | ${ex.company ?? "?"} | ${ex.payRate ?? "no rate"} | ${ex.ir35Status}`
+      `  ✓ (${src}) ${ex.jobTitle} | ${ex.posterName ?? "?"} | ${ex.company ?? "?"} | ${ex.payRate ?? "no rate"} | ${ex.ir35Status}`
     );
     if (DRY_RUN) continue;
 
@@ -280,7 +308,7 @@ async function main() {
       PostedText: r.date ?? "",
       LinkedInJobID: url,
       Description: ex.summary,
-      RawDescription: `${r.title}\n\n${r.snippet}`,
+      RawDescription: `${r.title}\n\n${text}`,
       PayRate: ex.payRate,
       IR35Status: ex.ir35Status,
       WorkType: ex.workingType,
