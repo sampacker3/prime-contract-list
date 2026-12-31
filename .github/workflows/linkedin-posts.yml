@@ -5,8 +5,9 @@ name: LinkedIn Posts Scraper (SERP)
 on:
   schedule:
     # Every 30 min from 08:00 to 18:00 GMT (UTC)
-    - cron: "*/30 8-17 * * *"
-    - cron: "0 18 * * *"
+    # Offset from :00/:30, where GitHub delays or drops scheduled runs most
+    - cron: "7,37 8-17 * * *"
+    - cron: "7 18 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

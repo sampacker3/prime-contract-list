@@ -302,9 +302,10 @@ async function main() {
   let rejected = 0;
   for (const [url, r] of candidates) {
     if (seenTableOk && !DRY_RUN && !TEST_POST_URL) {
-      await supabase
+      const { error: markErr } = await supabase
         .from("LinkedinPostSeen")
         .upsert({ url }, { onConflict: "url", ignoreDuplicates: true });
+      if (markErr) console.error(`    could not record seen URL: ${markErr.message}`);
     }
     const titleAndUrl = `${r.title}\n${r.link}`;
     const hit = AGGREGATOR_PATTERNS.find((p) => p.test(titleAndUrl));
