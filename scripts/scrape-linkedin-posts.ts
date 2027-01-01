@@ -35,12 +35,11 @@ if (!SUPABASE_URL || !SUPABASE_KEY || !OPENAI_API_KEY || (!SERPER_API_KEY && !TE
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
 
-// Scheduled runs after the first of the day only need the last hour; manual runs and the
-// 08:00 UTC runs look back a full day to catch overnight posts.
-const SEARCH_WINDOW =
-  process.env.GITHUB_EVENT_NAME === "schedule" && new Date().getUTCHours() !== 8 ? "qdr:h" : "qdr:d";
+// Google often indexes posts hours or days late; LinkedinPostSeen stops re-screening.
+const SEARCH_WINDOW = "qdr:w";
 
 const QUERIES = [
+  'site:linkedin.com/posts "outside IR35" "day rate" "message me"',
   'site:linkedin.com/posts "outside IR35" contract',
   'site:linkedin.com/posts "inside IR35" contract',
   'site:linkedin.com/posts "IR35" "day rate" hiring',
