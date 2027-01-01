@@ -65,7 +65,7 @@ const redactEmails = (s: string) => s.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[e
 // ── Clients ───────────────────────────────────────────────────────────────────
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
+const openai = new OpenAI({ apiKey: OPENAI_API_KEY, maxRetries: 6 });
 const resend = RESEND_API_KEY ? new Resend(RESEND_API_KEY) : null;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -165,9 +165,19 @@ function cleanHtml(s: string | undefined): string {
     .trim();
 }
 
+// Shared pacing for all LinkedIn requests: slow down when rate limited, recover gradually
+const MAX_PACE_MS = 20_000;
+const BLOCKED_LIMIT = 10;
+let paceMs = 0;
+let blockedInARow = 0;
+
 async function fetchPage(url: string, attempt = 1): Promise<string> {
+  if (blockedInARow >= BLOCKED_LIMIT) throw new Error("LinkedIn is blocking this run");
+  await sleep(paceMs);
+
+  let res: Response;
   try {
-    const res = await fetch(url, {
+    res = await fetch(url, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
@@ -176,25 +186,29 @@ async function fetchPage(url: string, attempt = 1): Promise<string> {
         Referer: "https://www.linkedin.com/jobs/search/",
       },
     });
-
-    if (res.status === 429) {
-      const retryAfter = res.headers.get("Retry-After");
-      const waitMs = retryAfter
-        ? Number(retryAfter) * 1000
-        : Math.min(5000 * attempt, 30_000);
-      console.warn(`  LinkedIn rate limited — waiting ${waitMs / 1000}s (attempt ${attempt})`);
-      await sleep(waitMs);
-      if (attempt >= 4) throw new Error("Rate limit: max retries reached");
-      return fetchPage(url, attempt + 1);
-    }
-
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
   } catch (err) {
     if (attempt >= 3) throw err;
     await sleep(2000 * attempt);
     return fetchPage(url, attempt + 1);
   }
+
+  if (res.status === 429 || res.status === 999) {
+    paceMs = Math.min(paceMs * 2 || 2000, MAX_PACE_MS);
+    if (attempt >= 3) {
+      blockedInARow++;
+      throw new Error("Rate limit: max retries reached");
+    }
+    const retryAfter = Number(res.headers.get("Retry-After")) * 1000;
+    const waitMs = Math.min(retryAfter || 30_000 * attempt, 120_000);
+    console.warn(`  LinkedIn rate limited — waiting ${waitMs / 1000}s, then pacing ${paceMs / 1000}s`);
+    await sleep(waitMs);
+    return fetchPage(url, attempt + 1);
+  }
+
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  blockedInARow = 0;
+  paceMs = paceMs > 500 ? Math.round(paceMs * 0.9) : 0;
+  return res.text();
 }
 
 // ── Phase 1: Search ───────────────────────────────────────────────────────────
@@ -1086,6 +1100,10 @@ async function main() {
       console.warn(`Search time budget used: ${searchTerms.length - t} term(s) not searched this run`);
       break;
     }
+    if (blockedInARow >= BLOCKED_LIMIT) {
+      console.warn(`LinkedIn blocking: ${searchTerms.length - t} term(s) not searched this run`);
+      break;
+    }
     const term = searchTerms[t];
     if (t > 0) await sleep(DELAY_BETWEEN_TERMS_MS);
 
@@ -1112,6 +1130,9 @@ async function main() {
             dupeSigCount++;
             continue; // same title+company already seen — skip this location/ID variant
           }
+          const title = c.jobTitle.toLowerCase();
+          if (FTC_TITLE_PATTERNS.some((re) => re.test(title))) continue;
+          if (NON_IT_TITLE_PATTERNS.some((re) => re.test(title))) continue;
           seenIds.add(c.jobId);
           seenSignatures.add(sig);
           newCards.push(c);
@@ -1120,6 +1141,7 @@ async function main() {
         allNewJobs.push(...newCards);
         const dupePart = dupeSigCount ? `, ${dupeSigCount} duplicate posting(s) skipped` : "";
         console.log(`  Page ${p + 1}: ${cards.length} found, ${newCards.length} new${dupePart}`);
+        if (cards.length < 10) break; // no further page to fetch
       } catch (err) {
         console.warn(`  Page ${p + 1} failed: ${(err as Error).message}`);
       }
@@ -1177,6 +1199,13 @@ async function main() {
 
     if (elapsedMs() > MAX_RUN_MS) {
       console.warn(`Time budget reached: ${allNewJobs.length - i} job(s) left unprocessed`);
+      openAiPromise = null;
+      pendingDetail = null;
+      break;
+    }
+
+    if (blockedInARow >= BLOCKED_LIMIT) {
+      console.warn(`LinkedIn blocking: ${allNewJobs.length - i} job(s) left unprocessed`);
       openAiPromise = null;
       pendingDetail = null;
       break;
