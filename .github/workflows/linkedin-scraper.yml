@@ -28,4 +28,4 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           MIN_DELAY_MS: 1500
           MAX_DELAY_MS: 3000
-        run: npx tsx scripts/scrape-and-enrich.ts
+        run: MAX_RUN_MINUTES=45 npx tsx scripts/scrape-and-enrich.ts

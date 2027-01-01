@@ -56,6 +56,12 @@ const SEARCH_CONFIG = {
 
 const DELAY_BETWEEN_TERMS_MS = 3000;
 
+// Stop cleanly before the workflow timeout so the run still finishes and sends digests
+const STARTED_AT = Date.now();
+const MAX_RUN_MS = Number(process.env.MAX_RUN_MINUTES ?? 150) * 60_000;
+const elapsedMs = () => Date.now() - STARTED_AT;
+const redactEmails = (s: string) => s.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]");
+
 // ── Clients ───────────────────────────────────────────────────────────────────
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -552,7 +558,7 @@ async function findPosterEmail(
   }
 
   const email = `${firstNorm}.${lastNorm}@${domain}`;
-  console.log(`  Email: ${email}`);
+  console.log("  Email: found");
   return email;
 }
 
@@ -849,7 +855,7 @@ async function sendDigestEmails(
         subject,
         html: buildDigestEmailHtml(matches),
       });
-      console.log(`  📧 Digest sent to ${email} — ${count} contract(s) matching: ${keywords.join(", ")}`);
+      console.log(`  📧 Digest sent — ${count} contract(s)`);
 
       // Increment match_count for each alert
       for (const { alert } of matches) {
@@ -860,7 +866,7 @@ async function sendDigestEmails(
         alert.match_count++;
       }
     } catch (err) {
-      console.warn(`  Digest email failed for ${email}: ${(err as Error).message}`);
+      console.warn(`  Digest email failed: ${redactEmails((err as Error).message)}`);
     }
   }
 }
@@ -873,7 +879,7 @@ async function saveJob(
   posterEmail: string | null
 ): Promise<number | null> {
   if (DRY_RUN) {
-    console.log(`  [DRY RUN] Would save: ${detail.jobTitle}${posterEmail ? ` | email: ${posterEmail}` : ""}`);
+    console.log(`  [DRY RUN] Would save: ${detail.jobTitle}${posterEmail ? " | email found" : ""}`);
     return null;
   }
 
@@ -1029,6 +1035,10 @@ async function main() {
   const searchTerms: string[] = (termRows ?? [])
     .map((r: { SearchTerm: string }) => r.SearchTerm)
     .filter(Boolean);
+  for (let i = searchTerms.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [searchTerms[i], searchTerms[j]] = [searchTerms[j], searchTerms[i]];
+  }
 
   console.log(`Found ${searchTerms.length} search terms: ${searchTerms.join(", ")}\n`);
 
@@ -1072,6 +1082,10 @@ async function main() {
   const allNewJobs: JobCard[] = [];
 
   for (let t = 0; t < searchTerms.length; t++) {
+    if (elapsedMs() > MAX_RUN_MS / 2) {
+      console.warn(`Search time budget used: ${searchTerms.length - t} term(s) not searched this run`);
+      break;
+    }
     const term = searchTerms[t];
     if (t > 0) await sleep(DELAY_BETWEEN_TERMS_MS);
 
@@ -1113,7 +1127,7 @@ async function main() {
   }
 
   if (LIMIT) allNewJobs.splice(LIMIT);
-  console.log(`\nTotal new jobs to enrich: ${allNewJobs.length}\n`);
+  console.log(`\nTotal new jobs to enrich: ${allNewJobs.length} (search took ${Math.round(elapsedMs() / 60000)} min)\n`);
 
   if (allNewJobs.length === 0) {
     console.log("Nothing new today.");
@@ -1152,13 +1166,20 @@ async function main() {
           collectAlertMatches(pendingDetail, enrichment, alerts, savedId, alertBucket);
           processed++;
           console.log(
-            `  ✓ ${pendingDetail.jobTitle} — IR35: ${enrichment.ir35Status} | ${enrichment.workingType} | ${enrichment.payRate ?? "no rate"} | ${enrichment.contractDuration ?? "no duration"}${posterEmail ? ` | ${posterEmail}` : ""}`
+            `  ✓ ${pendingDetail.jobTitle} — IR35: ${enrichment.ir35Status} | ${enrichment.workingType} | ${enrichment.payRate ?? "no rate"} | ${enrichment.contractDuration ?? "no duration"}${posterEmail ? " | email found" : ""}`
           );
         }
       } catch (err) {
         console.warn(`  ✗ Save failed: ${(err as Error).message}`);
         failed++;
       }
+    }
+
+    if (elapsedMs() > MAX_RUN_MS) {
+      console.warn(`Time budget reached: ${allNewJobs.length - i} job(s) left unprocessed`);
+      openAiPromise = null;
+      pendingDetail = null;
+      break;
     }
 
     // Fetch detail page for current job
@@ -1211,7 +1232,7 @@ async function main() {
         collectAlertMatches(pendingDetail, enrichment, alerts, savedId, alertBucket);
         processed++;
         console.log(
-          `  ✓ ${pendingDetail.jobTitle} — IR35: ${enrichment.ir35Status} | ${enrichment.workingType} | ${enrichment.payRate ?? "no rate"} | ${enrichment.contractDuration ?? "no duration"}${posterEmail ? ` | ${posterEmail}` : ""}`
+          `  ✓ ${pendingDetail.jobTitle} — IR35: ${enrichment.ir35Status} | ${enrichment.workingType} | ${enrichment.payRate ?? "no rate"} | ${enrichment.contractDuration ?? "no duration"}${posterEmail ? " | email found" : ""}`
         );
       }
     } catch (err) {

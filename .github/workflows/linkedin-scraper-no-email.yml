@@ -36,3 +36,36 @@ jobs:
           MIN_DELAY_MS: 1500
           MAX_DELAY_MS: 3000
         run: npx tsx scripts/scrape-and-enrich.ts
+
+  # Backup trigger: GitHub often skips the posts workflow's own schedule
+  scrape-posts:
+    name: Find contract roles in LinkedIn posts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: linkedin-posts
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Scrape LinkedIn posts (08:00-18:59 GMT only)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+        run: |
+          hour=$((10#$(date -u +%H)))
+          if [ "$hour" -lt 8 ] || [ "$hour" -gt 18 ]; then
+            echo "Outside 08:00-18:59 GMT, skipping"
+            exit 0
+          fi
+          npx tsx scripts/scrape-linkedin-posts.ts

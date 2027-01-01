@@ -24,6 +24,8 @@ jobs:
     name: Find contract roles in LinkedIn posts
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: linkedin-posts
 
     steps:
       - uses: actions/checkout@v4

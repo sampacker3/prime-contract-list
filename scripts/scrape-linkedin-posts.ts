@@ -129,6 +129,7 @@ async function fetchPostText(url: string): Promise<string | null> {
   }
 }
 
+const redactEmails = (s: string) => s.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ukDateToday = () =>
   new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
@@ -323,7 +324,7 @@ async function main() {
       continue;
     }
     const ex = await extract(r, text);
-    if (TEST_POST_URL) console.log(`\nGPT verdict:\n${JSON.stringify(ex, null, 2)}\n`);
+    if (TEST_POST_URL) console.log(`\nGPT verdict:\n${redactEmails(JSON.stringify(ex, null, 2))}\n`);
     if (!ex || !ex.isVacancy || !ex.isITTech || !ex.isContract || !ex.jobTitle) {
       rejected++;
       console.log(`  ✗ [not a vacancy] (${src}) ${r.title.slice(0, 70)}`);
@@ -337,7 +338,7 @@ async function main() {
           ? "redirects to site"
           : "no direct contact CTA";
       console.log(`  ✗ [${why}] (${src}) ${ex.jobTitle}`);
-      if (DRY_RUN) console.log(`      "${text.replace(/\s+/g, " ").slice(0, 220)}"`);
+      if (DRY_RUN) console.log(`      "${redactEmails(text).replace(/\s+/g, " ").slice(0, 220)}"`);
       continue;
     }
     console.log(
