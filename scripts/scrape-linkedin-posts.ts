@@ -38,19 +38,34 @@ const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
 // Google often indexes posts hours or days late; LinkedinPostSeen stops re-screening.
 const SEARCH_WINDOW = "qdr:w";
 
-const QUERIES = [
+const CORE_QUERIES = [
   'site:linkedin.com/posts "outside IR35" "day rate" "message me"',
   'site:linkedin.com/posts "outside IR35" contract',
   'site:linkedin.com/posts "inside IR35" contract',
   'site:linkedin.com/posts "IR35" "day rate" hiring',
-  'site:linkedin.com/posts "contract" "outside IR35" developer',
-  'site:linkedin.com/posts "contract" "outside IR35" data',
-  'site:linkedin.com/posts "contract" "outside IR35" cloud OR devops OR security',
-  'site:linkedin.com/posts "6 month contract" UK "per day" hiring',
-  'site:linkedin.com/posts "contractor" "required" "outside IR35" remote',
-  'site:linkedin.com/posts "urgent" "contract" "IR35" engineer',
-  'site:linkedin.com/posts "contract role" "£" "per day" UK tech',
+  'site:linkedin.com/posts "contract" "outside IR35" "message me"',
 ];
+
+// Google returns only one page per query, so role-specific searches surface posts
+// the broad ones miss. A few run each time, to keep credit use per run flat.
+const ROTATING_QUERIES = [
+  "developer", "data engineer", "data analyst", "architect",
+  "devops", "cloud", "security", "business analyst",
+  "project manager", "test engineer", "infrastructure", "Microsoft Fabric",
+  "Azure", "AWS", "SAP", "Dynamics 365",
+  "ServiceNow", "network engineer",
+].map((role) => `site:linkedin.com/posts "${role}" contract "IR35"`);
+
+const ROTATING_PER_RUN = 6;
+
+function queriesForRun(): string[] {
+  const slot = Math.floor(Date.now() / (30 * 60000));
+  const rotating = Array.from(
+    { length: ROTATING_PER_RUN },
+    (_, i) => ROTATING_QUERIES[(slot * ROTATING_PER_RUN + i) % ROTATING_QUERIES.length]
+  );
+  return [...CORE_QUERIES, ...rotating];
+}
 
 interface SerpResult {
   title: string;
@@ -98,8 +113,26 @@ const REDIRECT_PATTERNS: RegExp[] = [
   /jobsrmine/i,
 ];
 
-// Best-effort: public LinkedIn post pages usually expose the full text in og:description.
-async function fetchPostText(url: string): Promise<string | null> {
+// Best-effort: public LinkedIn post pages usually expose the full text in og:description,
+// and say in their structured data whether a person or a company page wrote them.
+interface PostPage {
+  text: string | null;
+  byCompanyPage: boolean;
+}
+
+function isCompanyAuthor(html: string): boolean {
+  for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+    try {
+      if (JSON.parse(m[1])?.author?.["@type"] === "Organization") return true;
+    } catch {
+      // ignore malformed blocks
+    }
+  }
+  return false;
+}
+
+async function fetchPost(url: string): Promise<PostPage> {
+  const none: PostPage = { text: null, byCompanyPage: false };
   try {
     const res = await fetch(url, {
       headers: {
@@ -109,12 +142,13 @@ async function fetchPostText(url: string): Promise<string | null> {
       },
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return none;
     const html = await res.text();
     const m =
       html.match(/<meta[^>]+property="og:description"[^>]+content="([^"]*)"/i) ??
       html.match(/<meta[^>]+name="description"[^>]+content="([^"]*)"/i);
-    if (!m) return null;
+    const byCompanyPage = isCompanyAuthor(html);
+    if (!m) return { text: null, byCompanyPage };
     const text = m[1]
       .replace(/&quot;/g, '"')
       .replace(/&#39;|&apos;/g, "'")
@@ -123,9 +157,9 @@ async function fetchPostText(url: string): Promise<string | null> {
       .replace(/&gt;/g, ">")
       .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
       .trim();
-    return text.length > 40 ? text : null;
+    return { text: text.length > 40 ? text : null, byCompanyPage };
   } catch {
-    return null;
+    return none;
   }
 }
 
@@ -274,7 +308,8 @@ async function main() {
     const u = normalisePostUrl(TEST_POST_URL) ?? TEST_POST_URL;
     candidates.set(u, { title: "(test post)", link: TEST_POST_URL, snippet: "" });
   }
-  for (const q of TEST_POST_URL ? [] : QUERIES) {
+  const queries = TEST_POST_URL ? [] : queriesForRun();
+  for (const q of queries) {
     try {
       const results = await serpSearch(q);
       let kept = 0;
@@ -291,7 +326,7 @@ async function main() {
     }
     await sleep(500);
   }
-  if (!TEST_POST_URL && failedQueries === QUERIES.length) {
+  if (!TEST_POST_URL && failedQueries === queries.length) {
     console.error("All search queries failed — aborting.");
     process.exit(1);
   }
@@ -314,7 +349,12 @@ async function main() {
       console.log(`  ✗ [aggregator:name ${hit}] ${r.title.slice(0, 70)}`);
       continue;
     }
-    const full = await fetchPostText(url);
+    const { text: full, byCompanyPage } = await fetchPost(url);
+    if (byCompanyPage) {
+      rejected++;
+      console.log(`  ✗ [company page, not a person] ${r.title.slice(0, 70)}`);
+      continue;
+    }
     const text = full ?? r.snippet;
     const src = full ? "full text" : "snippet only";
     const redirect = REDIRECT_PATTERNS.find((p) => p.test(`${r.title}\n${text}`));
